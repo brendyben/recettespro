@@ -18,8 +18,7 @@ if (($handle = fopen('../data/marches.csv', 'r')) !== false) {
     fclose($handle);
 }
 
-include_once('../includes/functions.php');
-require_once('../includes/sync_to_sheet.php');
+require_once('../includes/db.php');
 
 // Types de tickets et montants
 $typeTickets = [
@@ -44,53 +43,42 @@ if (isset($_POST['marche'])) {
 }
 $selectedMarche = $_SESSION['last_marche'] ?? ($marches[0] ?? '');
 
-// Génération du ticket
+// Génération du ticket : enregistré dans MySQL AVANT impression
+$dbError = '';
 if (isset($_POST['generate'])) {
-    $marche      = $_POST['marche'] ?? $selectedMarche;
-    $typeTicket  = $_POST['type_ticket'] ?? '';
-    $montant     = intval($_POST['montant'] ?? 0);
-    $ticketNum   = generateTicketNumber($agentCommune);
-    $heure       = date('H:i:s');
+    $marche     = trim($_POST['marche'] ?? $selectedMarche);
+    $typeTicket = $_POST['type_ticket'] ?? '';
 
-    $bufferFile  = '../data/tickets_buffer.csv';
-    $line        = [$date, $heure, $agentNom, $agentCommune, $marche, $montant, $ticketNum, $typeTicket];
-    $fp          = fopen($bufferFile, 'a');
-    fputcsv($fp, $line);
-    fclose($fp);
-
-    $lastTicket = $ticketNum;
-    $lastData   = [
-        'marche'      => $marche,
-        'montant'     => $montant,
-        'heure'       => $heure,
-        'type_ticket' => $typeTicket,
-    ];
-
-    // Sync automatique en arrière-plan (silencieuse)
-    try {
-        syncBufferToGoogleSheet(
-            '../data/tickets_buffer.csv',
-            realpath('../includes/client_secret.json'),
-            '1aUP3-D7L57AzSp_XGedWdlqBXhhgXPTBwkjP9Afbf4g'
-        );
-    } catch (Throwable $e) {
-        $syncStatus = 'error';
-    }
-}
-
-// Statistiques du jour
-$countToday = 0;
-$totalToday = 0;
-if (file_exists('../data/tickets_buffer.csv')) {
-    $rows = file('../data/tickets_buffer.csv', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
-    foreach ($rows as $row) {
-        $cols = str_getcsv($row);
-        if (isset($cols[0]) && $cols[0] === $date && isset($cols[2]) && $cols[2] === $agentNom) {
-            $countToday++;
-            $totalToday += intval($cols[5] ?? 0);
+    if (!isset($typeTickets[$typeTicket])) {
+        $dbError = "Type de ticket inconnu.";
+    } else {
+        $montant = $typeTickets[$typeTicket]; // montant fixé par le serveur, jamais par le formulaire
+        try {
+            $t = rpro_creer_ticket($agentNom, $agentCommune, $marche, $montant, $typeTicket);
+            $lastTicket = $t['numero'];
+            $lastData   = [
+                'marche'      => $marche,
+                'montant'     => $montant,
+                'heure'       => $t['heure'],
+                'type_ticket' => $typeTicket,
+            ];
+        } catch (Throwable $e) {
+            error_log('RecettesPro creation ticket : ' . $e->getMessage());
+            $dbError = "Ticket NON enregistré (base de données injoignable). Réessayez dans un instant.";
         }
     }
 }
+
+// Statistiques du jour (base MySQL)
+$countToday = 0;
+$totalToday = 0;
+try {
+    [$countToday, $totalToday] = rpro_stats_agent($agentNom, $date);
+} catch (Throwable $e) {
+    error_log('RecettesPro stats agent : ' . $e->getMessage());
+    if ($dbError === '') $dbError = "Base de données injoignable : les tickets ne peuvent pas être enregistrés.";
+}
+if ($dbError !== '') $syncStatus = 'error';
 
 // Couleurs par type de ticket
 $typeColors = [
@@ -423,7 +411,7 @@ $typeColors = [
   <div class="hbar-logo">R-<span>Pro</span> <span class="sunmi-badge">🖨️ V2s</span></div>
   <div class="hbar-right">
     <span class="commune-pill">👤 <?= htmlspecialchars($agentNom) ?> — <?= htmlspecialchars($agentCommune) ?></span>
-    <span class="sync-dot <?= $syncStatus === 'error' ? 'error' : '' ?>" title="<?= $syncStatus === 'ok' ? 'Synchronisé' : 'Erreur sync' ?>"></span>
+    <span class="sync-dot <?= $syncStatus === 'error' ? 'error' : '' ?>" title="<?= $syncStatus === 'ok' ? 'Base de données OK' : 'Base de données injoignable' ?>"></span>
     <a href="logout_agent.php" style="color:rgba(255,255,255,.5);font-size:.75rem;text-decoration:none;">🔒</a>
   </div>
 </div>
@@ -634,6 +622,10 @@ function printViaNavigateur(target) {
   w.print();
   w.close();
 }
+
+<?php if ($dbError !== ''): ?>
+window.addEventListener('load', function() { alert(<?= json_encode($dbError, JSON_UNESCAPED_UNICODE) ?>); });
+<?php endif; ?>
 
 // Auto-impression après génération d'un ticket
 <?php if ($lastTicket && $lastData): ?>
