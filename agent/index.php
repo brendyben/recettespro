@@ -4,19 +4,16 @@ if (!isset($_SESSION['agent'])) {
     header("Location: ../login_agent.php");
     exit;
 }
-$agentNom = $_SESSION['agent'];
-
+$agentNom     = $_SESSION['agent'];
 $agentsMap    = include '../includes/agents.php';
 $agentCommune = $agentsMap[$agentNom] ?? '';
 
 // Charger les marchés de la commune
 $marches = [];
 if (($handle = fopen('../data/marches.csv', 'r')) !== false) {
-    fgetcsv($handle); // skip header
+    fgetcsv($handle);
     while (($data = fgetcsv($handle)) !== false) {
-        if (trim($data[0]) === $agentCommune) {
-            $marches[] = $data[1];
-        }
+        if (trim($data[0]) === $agentCommune) $marches[] = $data[1];
     }
     fclose($handle);
 }
@@ -24,37 +21,64 @@ if (($handle = fopen('../data/marches.csv', 'r')) !== false) {
 include_once('../includes/functions.php');
 require_once('../includes/sync_to_sheet.php');
 
+// Types de tickets et montants
+$typeTickets = [
+    'Etalage'   => 500,
+    'Magasin'   => 2000,
+    'Salubrite' => 2000,
+    'Securite'  => 2500,
+];
+
 $date        = date('Y-m-d');
 $heureAffich = date('H:i');
 $lastTicket  = '';
 $lastData    = null;
-$syncFeedback = null;
+$syncStatus  = 'ok'; // ok | error
 
+// Mémoriser le dernier marché utilisé
+if (!isset($_SESSION['last_marche']) && !empty($marches)) {
+    $_SESSION['last_marche'] = $marches[0];
+}
+if (isset($_POST['marche'])) {
+    $_SESSION['last_marche'] = $_POST['marche'];
+}
+$selectedMarche = $_SESSION['last_marche'] ?? ($marches[0] ?? '');
+
+// Génération du ticket
 if (isset($_POST['generate'])) {
-    $marche   = $_POST['marche'];
-    $montant  = intval($_POST['montant']);
-    $ticketNum = generateTicketNumber($agentCommune);
-    $heure    = date('H:i:s');
+    $marche      = $_POST['marche'] ?? $selectedMarche;
+    $typeTicket  = $_POST['type_ticket'] ?? '';
+    $montant     = intval($_POST['montant'] ?? 0);
+    $ticketNum   = generateTicketNumber($agentCommune);
+    $heure       = date('H:i:s');
 
-    $bufferFile = '../data/tickets_buffer.csv';
-    $line = [$date, $heure, $agentNom, $agentCommune, $marche, $montant, $ticketNum];
-    $fp = fopen($bufferFile, 'a');
+    $bufferFile  = '../data/tickets_buffer.csv';
+    $line        = [$date, $heure, $agentNom, $agentCommune, $marche, $montant, $ticketNum, $typeTicket];
+    $fp          = fopen($bufferFile, 'a');
     fputcsv($fp, $line);
     fclose($fp);
 
     $lastTicket = $ticketNum;
-    $lastData   = ['marche' => $marche, 'montant' => $montant, 'heure' => $heure];
+    $lastData   = [
+        'marche'      => $marche,
+        'montant'     => $montant,
+        'heure'       => $heure,
+        'type_ticket' => $typeTicket,
+    ];
+
+    // Sync automatique en arrière-plan (silencieuse)
+    try {
+        syncBufferToGoogleSheet(
+            '../data/tickets_buffer.csv',
+            realpath('../includes/client_secret.json'),
+            '1aUP3-D7L57AzSp_XGedWdlqBXhhgXPTBwkjP9Afbf4g'
+        );
+    } catch (Throwable $e) {
+        $syncStatus = 'error';
+    }
 }
 
-if (isset($_POST['manual_sync'])) {
-    $syncFeedback = syncBufferToGoogleSheet(
-        '../data/tickets_buffer.csv',
-        realpath('../includes/client_secret.json'),
-        '1aUP3-D7L57AzSp_XGedWdlqBXhhgXPTBwkjP9Afbf4g'
-    );
-}
-
-// Compter les tickets du buffer du jour
+// Statistiques du jour
 $countToday = 0;
 $totalToday = 0;
 if (file_exists('../data/tickets_buffer.csv')) {
@@ -67,258 +91,448 @@ if (file_exists('../data/tickets_buffer.csv')) {
         }
     }
 }
+
+// Couleurs par type de ticket
+$typeColors = [
+    'Etalage'   => ['bg' => '#0d9488', 'light' => '#ccfbf1', 'dark' => '#134e4a'],
+    'Magasin'   => ['bg' => '#2563eb', 'light' => '#dbeafe', 'dark' => '#1e3a8a'],
+    'Salubrite' => ['bg' => '#d97706', 'light' => '#fef3c7', 'dark' => '#78350f'],
+    'Securite'  => ['bg' => '#dc2626', 'light' => '#fee2e2', 'dark' => '#7f1d1d'],
+];
 ?>
 <!DOCTYPE html>
 <html lang="fr">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Agent — <?= htmlspecialchars($agentNom) ?> | RecettesPro</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+  <title>RecettesPro — <?= htmlspecialchars($agentNom) ?></title>
   <link rel="stylesheet" href="../includes/rpro.css">
   <style>
-    .agent-header-bar {
+    * { box-sizing: border-box; }
+
+    body {
+      background: var(--clr-bg);
+      min-height: 100vh;
+      margin: 0;
+      font-family: var(--font-body);
+    }
+
+    /* ── HEADER ── */
+    .hbar {
       background: var(--clr-primary);
       color: #fff;
-      padding: 0 32px;
-      height: 60px;
-      display: flex; align-items: center; justify-content: space-between;
+      padding: 0 16px;
+      height: 52px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      position: sticky;
+      top: 0;
+      z-index: 100;
     }
-    .agent-logo {
-      font-family: var(--font-display);
-      font-size: 1.4rem;
-      font-weight: 700;
-      color: #fff;
+    .hbar-logo {
+      font-weight: 800;
+      font-size: 1.1rem;
+      letter-spacing: -.02em;
     }
-    .agent-logo span { color: var(--clr-accent-lt); }
-    .agent-info-pill {
-      display: flex; align-items: center; gap: 10px;
-      background: rgba(255,255,255,.1);
+    .hbar-logo span { color: var(--clr-accent-lt); }
+    .hbar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: .78rem;
+    }
+    .commune-pill {
+      background: rgba(255,255,255,.15);
       border-radius: 99px;
-      padding: 6px 16px;
-      font-size: .83rem;
-      color: rgba(255,255,255,.9);
-    }
-    .agent-commune-tag {
-      background: var(--clr-accent);
-      color: var(--clr-dark);
-      border-radius: 99px;
-      padding: 2px 10px;
+      padding: 3px 10px;
       font-size: .72rem;
       font-weight: 700;
     }
-    .agent-main {
-      max-width: 960px;
-      margin: 40px auto;
-      padding: 0 24px;
+    .sync-dot {
+      width: 8px; height: 8px;
+      border-radius: 50%;
+      background: #4ade80;
+      display: inline-block;
+    }
+    .sync-dot.error { background: #f87171; }
+
+    /* ── LAYOUT PRINCIPAL ── */
+    .main {
+      max-width: 520px;
+      margin: 0 auto;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    /* ── SÉLECTEUR MARCHÉ ── */
+    .marche-bar {
+      background: white;
+      border-radius: 14px;
+      padding: 12px 16px;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      box-shadow: 0 1px 4px rgba(0,0,0,.06);
+    }
+    .marche-bar label {
+      font-size: .72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: .08em;
+      color: var(--clr-text-lt);
+      white-space: nowrap;
+    }
+    .marche-bar select {
+      flex: 1;
+      border: none;
+      background: transparent;
+      font-size: .95rem;
+      font-weight: 600;
+      color: var(--clr-text);
+      outline: none;
+      cursor: pointer;
+    }
+
+    /* ── GRILLE DE BOUTONS ── */
+    .tickets-grid {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 24px;
+      gap: 12px;
     }
-    @media (max-width: 680px) {
-      .agent-main { grid-template-columns: 1fr; }
-      .agent-header-bar { padding: 0 16px; }
+    .ticket-btn {
+      border: none;
+      border-radius: 16px;
+      padding: 20px 16px;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 6px;
+      transition: transform .12s, box-shadow .12s;
+      box-shadow: 0 2px 8px rgba(0,0,0,.10);
+      position: relative;
+      overflow: hidden;
+      -webkit-tap-highlight-color: transparent;
     }
-    .section-label {
-      font-size: .72rem;
+    .ticket-btn:active {
+      transform: scale(.96);
+      box-shadow: 0 1px 4px rgba(0,0,0,.10);
+    }
+    .ticket-btn::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      background: rgba(255,255,255,.08);
+      opacity: 0;
+      transition: opacity .15s;
+    }
+    .ticket-btn:active::after { opacity: 1; }
+
+    .ticket-btn .btn-type {
+      font-size: .75rem;
       font-weight: 700;
-      letter-spacing: .1em;
       text-transform: uppercase;
-      color: var(--clr-text-lt);
-      margin-bottom: 14px;
+      letter-spacing: .08em;
+      opacity: .85;
     }
-    .montant-input-wrap { position: relative; }
-    .montant-input-wrap input { padding-left: 52px; font-size: 1.1rem; font-weight: 600; }
-    .montant-prefix {
-      position: absolute; left: 16px; top: 50%;
-      transform: translateY(-50%);
-      font-weight: 700; color: var(--clr-text-md); font-size: .9rem;
+    .ticket-btn .btn-montant {
+      font-size: 1.55rem;
+      font-weight: 800;
+      line-height: 1;
+      letter-spacing: -.02em;
     }
-    .quick-amounts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
-    .quick-amt {
-      padding: 5px 12px;
-      border: 1.5px solid var(--clr-border);
-      border-radius: 99px;
+    .ticket-btn .btn-fc {
       font-size: .78rem;
       font-weight: 600;
+      opacity: .75;
+    }
+    .ticket-btn .btn-icon {
+      position: absolute;
+      right: 14px;
+      top: 50%;
+      transform: translateY(-50%);
+      font-size: 2rem;
+      opacity: .18;
+    }
+
+    /* ── STATS DU JOUR ── */
+    .stats-bar {
+      background: white;
+      border-radius: 14px;
+      padding: 12px 16px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      box-shadow: 0 1px 4px rgba(0,0,0,.06);
+    }
+    .stat-item {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+    }
+    .stat-val {
+      font-size: 1.1rem;
+      font-weight: 800;
+      color: var(--clr-text);
+      font-family: var(--font-mono);
+    }
+    .stat-label {
+      font-size: .65rem;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: .06em;
+      color: var(--clr-text-lt);
+    }
+    .stat-divider {
+      width: 1px;
+      height: 32px;
+      background: var(--clr-border);
+    }
+
+    /* ── DERNIER TICKET ── */
+    .last-ticket {
+      background: white;
+      border-radius: 14px;
+      padding: 14px 16px;
+      box-shadow: 0 1px 4px rgba(0,0,0,.06);
+    }
+    .last-ticket-header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      margin-bottom: 10px;
+    }
+    .last-ticket-label {
+      font-size: .7rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: .08em;
+      color: var(--clr-text-lt);
+    }
+    .last-ticket-num {
+      font-size: .78rem;
+      font-weight: 700;
+      font-family: var(--font-mono);
+      color: var(--clr-primary);
+    }
+    .last-ticket-rows {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .ltr {
+      display: flex;
+      justify-content: space-between;
+      font-size: .82rem;
+    }
+    .ltr-label { color: var(--clr-text-lt); }
+    .ltr-val { font-weight: 600; color: var(--clr-text); }
+    .last-ticket-amount {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--clr-border);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .lta-val {
+      font-size: 1.4rem;
+      font-weight: 800;
+      color: var(--clr-primary);
+      font-family: var(--font-mono);
+    }
+    .lta-type {
+      font-size: .72rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: .06em;
+      color: var(--clr-text-lt);
+    }
+    .btn-reimprimer {
+      border: 1.5px solid var(--clr-border);
+      background: white;
+      border-radius: 10px;
+      padding: 8px 16px;
+      font-size: .8rem;
+      font-weight: 700;
       color: var(--clr-text-md);
       cursor: pointer;
-      transition: all var(--transition);
-      background: var(--clr-surface);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      transition: all .15s;
+      -webkit-tap-highlight-color: transparent;
     }
-    .quick-amt:hover { border-color: var(--clr-primary-md); color: var(--clr-primary); }
+    .btn-reimprimer:active {
+      background: var(--clr-bg);
+      transform: scale(.97);
+    }
 
-    .ticket-placeholder {
-      border: 2px dashed var(--clr-border);
-      border-radius: var(--radius-lg);
-      height: 280px;
-      display: flex; flex-direction: column;
-      align-items: center; justify-content: center;
+    /* ── TOAST NOTIFICATION ── */
+    .toast {
+      position: fixed;
+      bottom: 24px;
+      left: 50%;
+      transform: translateX(-50%) translateY(80px);
+      background: #1f2937;
+      color: white;
+      padding: 10px 20px;
+      border-radius: 99px;
+      font-size: .85rem;
+      font-weight: 600;
+      z-index: 999;
+      transition: transform .3s cubic-bezier(.34,1.56,.64,1);
+      white-space: nowrap;
+      pointer-events: none;
+    }
+    .toast.show { transform: translateX(-50%) translateY(0); }
+
+    /* ── SUNMI BADGE ── */
+    .sunmi-badge {
+      display: none;
+      background: #16a34a;
+      color: #fff;
+      border-radius: 99px;
+      padding: 2px 8px;
+      font-size: .62rem;
+      font-weight: 700;
+    }
+    body.sunmi-mode .sunmi-badge { display: inline-block; }
+
+    /* Print target caché */
+    #printTarget { display: none; }
+
+    /* Lien vers v1 discret */
+    .v1-link {
+      text-align: center;
+      font-size: .7rem;
       color: var(--clr-text-lt);
-      font-size: .88rem;
-      text-align: center; gap: 8px;
+      padding-bottom: 8px;
     }
-    .ticket-placeholder .big { font-size: 2.5rem; }
-
-    .today-row {
-      display: flex; justify-content: space-between; align-items: center;
-      padding: 10px 0;
-      border-bottom: 1px solid var(--clr-border);
-      font-size: .88rem;
-    }
-    .today-row:last-child { border-bottom: none; }
-    .today-row-label { color: var(--clr-text-md); }
-    .today-row-val { font-weight: 700; font-family: var(--font-mono); color: var(--clr-text); }
+    .v1-link a { color: var(--clr-text-lt); text-decoration: underline; }
   </style>
 </head>
-<body style="background:var(--clr-bg); min-height:100vh;">
+<body>
 
-<!-- Top Bar -->
-<div class="agent-header-bar">
-  <div class="agent-logo">R-<span>Pro</span> <span style="font-size:.75rem;font-weight:400;opacity:.6;font-family:var(--font-body);">| RecettesPro 1.0</span></div>
-  <div style="display:flex;align-items:center;gap:12px;">
-    <div class="agent-info-pill">
-      👤 <?= htmlspecialchars($agentNom) ?>
-      <span class="agent-commune-tag"><?= htmlspecialchars($agentCommune) ?></span>
-    </div>
-    <a href="logout_agent.php" style="color:rgba(255,255,255,.6);font-size:.8rem;text-decoration:none;">🔒 Quitter</a>
+<!-- HEADER -->
+<div class="hbar">
+  <div class="hbar-logo">R-<span>Pro</span> <span class="sunmi-badge">🖨️ V2s</span></div>
+  <div class="hbar-right">
+    <span class="commune-pill">👤 <?= htmlspecialchars($agentNom) ?> — <?= htmlspecialchars($agentCommune) ?></span>
+    <span class="sync-dot <?= $syncStatus === 'error' ? 'error' : '' ?>" title="<?= $syncStatus === 'ok' ? 'Synchronisé' : 'Erreur sync' ?>"></span>
+    <a href="logout_agent.php" style="color:rgba(255,255,255,.5);font-size:.75rem;text-decoration:none;">🔒</a>
   </div>
 </div>
 
-<!-- Main -->
-<div class="agent-main">
+<!-- MAIN -->
+<div class="main">
 
-  <!-- Colonne gauche : Formulaire -->
-  <div class="fade-up">
-    <div class="section-label">📋 Enregistrement de ticket</div>
-    <div class="card">
-      <div class="card-body">
-        <?php if ($syncFeedback): ?>
-          <div class="alert <?= $syncFeedback['success'] ? 'alert-success' : 'alert-danger' ?>" style="margin-bottom:18px;">
-            <?= $syncFeedback['success'] ? '✅' : '❌' ?> <?= htmlspecialchars($syncFeedback['message']) ?>
-          </div>
-        <?php endif; ?>
+  <!-- SÉLECTEUR MARCHÉ -->
+  <div class="marche-bar">
+    <label>🛒 Marché</label>
+    <select id="marcheSelect" onchange="updateMarche(this.value)">
+      <?php foreach ($marches as $m): ?>
+        <option value="<?= htmlspecialchars($m) ?>" <?= $m === $selectedMarche ? 'selected' : '' ?>>
+          <?= htmlspecialchars($m) ?>
+        </option>
+      <?php endforeach; ?>
+    </select>
+  </div>
 
-        <form method="post" id="ticketForm">
-          <div class="field">
-            <label for="marche">Marché</label>
-            <select name="marche" id="marche" required>
-              <?php foreach ($marches as $m): ?>
-                <option value="<?= htmlspecialchars($m) ?>"
-                  <?= (isset($lastData) && $lastData['marche'] === $m) ? 'selected' : '' ?>>
-                  <?= htmlspecialchars($m) ?>
-                </option>
-              <?php endforeach; ?>
-            </select>
-          </div>
+  <!-- GRILLE BOUTONS TICKETS -->
+  <div class="tickets-grid">
+    <?php foreach ($typeTickets as $type => $montant):
+      $c = $typeColors[$type] ?? ['bg'=>'#6366f1','light'=>'#e0e7ff','dark'=>'#312e81'];
+    ?>
+    <form method="post" style="display:contents;">
+      <input type="hidden" name="generate" value="1">
+      <input type="hidden" name="type_ticket" value="<?= $type ?>">
+      <input type="hidden" name="montant" value="<?= $montant ?>">
+      <input type="hidden" name="marche" id="marche_<?= $type ?>" value="<?= htmlspecialchars($selectedMarche) ?>">
+      <button type="submit"
+              class="ticket-btn"
+              style="background:<?= $c['bg'] ?>;color:white;"
+              onclick="prepareSubmit('<?= $type ?>')">
+        <span class="btn-type"><?= $type ?></span>
+        <span class="btn-montant"><?= number_format($montant, 0, ',', ' ') ?></span>
+        <span class="btn-fc">Francs Congolais</span>
+        <span class="btn-icon">🎫</span>
+      </button>
+    </form>
+    <?php endforeach; ?>
+  </div>
 
-          <div class="field">
-            <label for="montant">Montant collecté</label>
-            <div class="montant-input-wrap">
-              <span class="montant-prefix">FC</span>
-              <input type="number" id="montant" name="montant" min="0" step="100" required
-                placeholder="0" value="<?= isset($lastData) ? $lastData['montant'] : '' ?>">
-            </div>
-            <div class="quick-amounts">
-              <?php foreach ([500, 1000, 2000, 5000, 10000] as $amt): ?>
-                <span class="quick-amt" onclick="setMontant(<?= $amt ?>)"><?= number_format($amt,0,',',' ') ?></span>
-              <?php endforeach; ?>
-            </div>
-          </div>
-
-          <button type="submit" name="generate" class="btn btn-primary btn-lg btn-block" style="margin-top:8px;">
-            💾 Générer le ticket
-          </button>
-        </form>
-
-        <!-- Sync -->
-        <form method="post" style="margin-top:16px;">
-          <input type="hidden" name="manual_sync" value="1">
-          <button type="submit" class="sync-btn">
-            🔄 Synchroniser vers Google Sheets
-          </button>
-        </form>
-      </div>
+  <!-- STATS DU JOUR -->
+  <div class="stats-bar">
+    <div class="stat-item">
+      <span class="stat-val"><?= $date ?></span>
+      <span class="stat-label">📅 Date</span>
     </div>
-
-    <!-- Stats du jour -->
-    <div style="margin-top:20px;">
-      <div class="section-label">📊 Ma journée</div>
-      <div class="card">
-        <div class="card-body" style="padding:16px 20px;">
-          <div class="today-row">
-            <span class="today-row-label">📅 Date</span>
-            <span class="today-row-val"><?= $date ?></span>
-          </div>
-          <div class="today-row">
-            <span class="today-row-label">🕐 Heure</span>
-            <span class="today-row-val"><?= $heureAffich ?></span>
-          </div>
-          <div class="today-row">
-            <span class="today-row-label">🧾 Tickets émis</span>
-            <span class="today-row-val"><?= $countToday ?></span>
-          </div>
-          <div class="today-row">
-            <span class="today-row-label">💰 Total collecté</span>
-            <span class="today-row-val"><?= number_format($totalToday, 0, ',', ' ') ?> FC</span>
-          </div>
-        </div>
-      </div>
+    <div class="stat-divider"></div>
+    <div class="stat-item">
+      <span class="stat-val"><?= $heureAffich ?></span>
+      <span class="stat-label">🕐 Heure</span>
+    </div>
+    <div class="stat-divider"></div>
+    <div class="stat-item">
+      <span class="stat-val"><?= $countToday ?></span>
+      <span class="stat-label">🧾 Tickets</span>
+    </div>
+    <div class="stat-divider"></div>
+    <div class="stat-item">
+      <span class="stat-val"><?= number_format($totalToday, 0, ',', ' ') ?></span>
+      <span class="stat-label">💰 FC collectés</span>
     </div>
   </div>
 
-  <!-- Colonne droite : Ticket généré -->
-  <div class="fade-up fade-up-d1">
-    <div class="section-label">🧾 Aperçu du dernier ticket</div>
-
-    <?php if ($lastTicket && $lastData): ?>
-      <div class="ticket-receipt">
-        <div class="ticket-header">
-          <div style="font-size:.72rem;letter-spacing:.12em;text-transform:uppercase;color:var(--clr-text-lt);margin-bottom:6px;">RecettesPro — Ville de Kinshasa</div>
-          <div class="ticket-number"><?= htmlspecialchars($lastTicket) ?></div>
-        </div>
-        <div class="ticket-row">
-          <span class="ticket-row-label">👤 Agent</span>
-          <span class="ticket-row-value"><?= htmlspecialchars($agentNom) ?></span>
-        </div>
-        <div class="ticket-row">
-          <span class="ticket-row-label">🏘️ Commune</span>
-          <span class="ticket-row-value"><?= htmlspecialchars($agentCommune) ?></span>
-        </div>
-        <div class="ticket-row">
-          <span class="ticket-row-label">🛒 Marché</span>
-          <span class="ticket-row-value"><?= htmlspecialchars($lastData['marche']) ?></span>
-        </div>
-        <div class="ticket-row">
-          <span class="ticket-row-label">📅 Date</span>
-          <span class="ticket-row-value"><?= $date ?></span>
-        </div>
-        <div class="ticket-row">
-          <span class="ticket-row-label">🕒 Heure</span>
-          <span class="ticket-row-value"><?= $lastData['heure'] ?></span>
-        </div>
-        <div class="ticket-amount">
-          <div class="ticket-amount-value"><?= number_format($lastData['montant'], 0, ',', ' ') ?> FC</div>
-          <div class="ticket-amount-label">Montant collecté</div>
-        </div>
+  <!-- DERNIER TICKET -->
+  <?php if ($lastTicket && $lastData): ?>
+  <div class="last-ticket">
+    <div class="last-ticket-header">
+      <span class="last-ticket-label">🧾 Dernier ticket</span>
+      <span class="last-ticket-num"><?= htmlspecialchars($lastTicket) ?></span>
+    </div>
+    <div class="last-ticket-rows">
+      <div class="ltr"><span class="ltr-label">Agent</span><span class="ltr-val"><?= htmlspecialchars($agentNom) ?></span></div>
+      <div class="ltr"><span class="ltr-label">Marché</span><span class="ltr-val"><?= htmlspecialchars($lastData['marche']) ?></span></div>
+      <div class="ltr"><span class="ltr-label">Heure</span><span class="ltr-val"><?= $lastData['heure'] ?></span></div>
+    </div>
+    <div class="last-ticket-amount">
+      <div>
+        <div class="lta-type"><?= htmlspecialchars($lastData['type_ticket']) ?></div>
+        <div class="lta-val"><?= number_format($lastData['montant'], 0, ',', ' ') ?> FC</div>
       </div>
+      <button class="btn-reimprimer" onclick="reimprimer()">🖨️ Réimprimer</button>
+    </div>
+  </div>
 
-      <div style="display:flex;gap:10px;margin-top:14px;">
-        <button onclick="printTicket()" class="btn btn-outline" style="flex:1;">🖨️ Imprimer</button>
-        <button onclick="resetForm()" class="btn btn-primary" style="flex:1;">➕ Nouveau ticket</button>
-      </div>
-
-      <div id="printTarget" style="display:none;">
-        <pre style="font-family:monospace;font-size:12px;line-height:1.7;">
+  <!-- Données cachées pour réimpression -->
+  <div id="printTarget"
+       data-numero="<?= htmlspecialchars($lastTicket) ?>"
+       data-agent="<?= htmlspecialchars($agentNom) ?>"
+       data-commune="<?= htmlspecialchars($agentCommune) ?>"
+       data-marche="<?= htmlspecialchars($lastData['marche']) ?>"
+       data-date="<?= $date ?>"
+       data-heure="<?= $lastData['heure'] ?>"
+       data-montant="<?= number_format($lastData['montant'], 0, ',', ' ') ?> FC"
+       data-type="<?= htmlspecialchars($lastData['type_ticket']) ?>">
+    <pre style="font-family:monospace;font-size:12px;line-height:1.7;">
 ================================
-     RECETTES PRO — KINSHASA
+     RECETTES PRO - KINSHASA
 ================================
 Ticket : <?= $lastTicket ?>
+
+Type   : <?= $lastData['type_ticket'] ?>
 
 Agent  : <?= $agentNom ?>
 
 Commune: <?= $agentCommune ?>
 
-Marché : <?= $lastData['marche'] ?>
+Marche : <?= $lastData['marche'] ?>
 
 Date   : <?= $date ?>
 
@@ -327,34 +541,109 @@ Heure  : <?= $lastData['heure'] ?>
 --------------------------------
 MONTANT: <?= number_format($lastData['montant'], 0, ',', ' ') ?> FC
 ================================
-        </pre>
-      </div>
-
-    <?php else: ?>
-      <div class="ticket-placeholder">
-        <div class="big">🧾</div>
-        <div>Le ticket généré apparaîtra ici.</div>
-        <div style="font-size:.78rem;">Sélectionnez un marché et saisissez un montant.</div>
-      </div>
-    <?php endif; ?>
+    </pre>
   </div>
+  <?php endif; ?>
+
 
 </div>
 
+<!-- TOAST -->
+<div class="toast" id="toast"></div>
+
 <script>
-function setMontant(v) {
-  document.getElementById('montant').value = v;
-  document.getElementById('montant').focus();
+// Détection Sunmi
+(function() {
+  try {
+    if (window.SunmiPrint && window.SunmiPrint.isAvailable()) {
+      document.body.classList.add('sunmi-mode');
+    }
+  } catch(e) {}
+})();
+
+// Mise à jour du marché dans tous les champs cachés
+function updateMarche(val) {
+  document.querySelectorAll('[id^="marche_"]').forEach(function(el) {
+    el.value = val;
+  });
 }
-function printTicket() {
-  const w = window.open('','_blank','width=340,height=480');
-  w.document.write(document.getElementById('printTarget').innerHTML);
-  w.document.close(); w.focus(); w.print(); w.close();
+
+// Prépare le submit : met à jour le marché avant envoi
+function prepareSubmit(type) {
+  var sel = document.getElementById('marcheSelect');
+  if (sel) {
+    var field = document.getElementById('marche_' + type);
+    if (field) field.value = sel.value;
+  }
 }
-function resetForm() {
-  document.getElementById('montant').value = '';
-  document.getElementById('montant').focus();
+
+// Toast notification
+function showToast(msg) {
+  var t = document.getElementById('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  setTimeout(function() { t.classList.remove('show'); }, 2500);
 }
+
+// Impression du dernier ticket
+function reimprimer() {
+  var target = document.getElementById('printTarget');
+  if (!target) { showToast('Aucun ticket à réimprimer'); return; }
+  imprimerTicket(target);
+}
+
+// Impression via Sunmi ou navigateur
+function imprimerTicket(target) {
+  if (window.SunmiPrint
+      && typeof window.SunmiPrint.isAvailable === 'function'
+      && window.SunmiPrint.isAvailable()) {
+
+    var ticket = {
+      titre:   "RECETTESPRO - VILLE DE KINSHASA",
+      numero:  target.dataset.numero  || "",
+      agent:   target.dataset.agent   || "",
+      commune: target.dataset.commune || "",
+      marche:  target.dataset.marche  || "",
+      date:    target.dataset.date    || "",
+      heure:   target.dataset.heure   || "",
+      montant: target.dataset.montant || "",
+      libelle: (target.dataset.type || "Montant collecte")
+    };
+
+    try {
+      var result = window.SunmiPrint.printTicket(JSON.stringify(ticket));
+      if (result === "OK") {
+        showToast("✅ Ticket imprimé !");
+      } else {
+        showToast("❌ Erreur : " + result);
+        printViaNavigateur(target);
+      }
+    } catch(err) {
+      printViaNavigateur(target);
+    }
+    return;
+  }
+  printViaNavigateur(target);
+}
+
+function printViaNavigateur(target) {
+  var w = window.open('', '_blank', 'width=340,height=480');
+  w.document.write(target.innerHTML);
+  w.document.close();
+  w.focus();
+  w.print();
+  w.close();
+}
+
+// Auto-impression après génération d'un ticket
+<?php if ($lastTicket && $lastData): ?>
+window.addEventListener('load', function() {
+  var target = document.getElementById('printTarget');
+  if (target) {
+    setTimeout(function() { imprimerTicket(target); }, 400);
+  }
+});
+<?php endif; ?>
 </script>
 </body>
 </html>
