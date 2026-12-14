@@ -9,6 +9,7 @@ FROM php:8.2-apache
 # - zip      : utilise par certaines dependances Composer (Google API)
 #   * Necessite libzip-dev
 # - opcache  : performances PHP en production
+# - pdo_mysql : base de donnees MySQL/MariaDB (tickets)
 RUN apt-get update && apt-get install -y \
     libicu-dev \
     libzip-dev \
@@ -20,6 +21,7 @@ RUN apt-get update && apt-get install -y \
         intl \
         zip \
         opcache \
+        pdo_mysql \
     && rm -rf /var/lib/apt/lists/*
 
 # Activer mod_rewrite et mod_headers pour Apache

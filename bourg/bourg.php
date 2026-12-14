@@ -9,22 +9,15 @@ $commune     = $_SESSION['bourg_commune'];
 $nom         = $_SESSION['bourg_nom'];
 $dateDuJour  = date('Y-m-d');
 
-require_once '../includes/vendor/autoload.php';
-use Google\Client;
-use Google\Service\Sheets;
+require_once '../includes/db.php';
 
-$jsonKeyPath   = realpath('../includes/client_secret.json');
-$spreadsheetId = '1aUP3-D7L57AzSp_XGedWdlqBXhhgXPTBwkjP9Afbf4g';
-$sheetName     = 'Sheet1';
-
-$client = new Client();
-$client->setApplicationName('TicketsKin - Bourg');
-$client->setScopes([Sheets::SPREADSHEETS_READONLY]);
-$client->setAuthConfig($jsonKeyPath);
-$service = new Sheets($client);
-
-$response = $service->spreadsheets_values->get($spreadsheetId, "$sheetName!A2:H");
-$rows     = $response->getValues();
+// Tickets lus dans la base MySQL (même format que l'ancienne lecture Google Sheets)
+try {
+    $rows = rpro_tickets_lignes($commune);
+} catch (Throwable $e) {
+    error_log('RecettesPro tableau de bord : ' . $e->getMessage());
+    $rows = [];
+}
 
 $marches    = [];
 $total      = 0;
